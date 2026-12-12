@@ -3,7 +3,7 @@ project(ex2_agent_workspace C)
 
 set(CMAKE_C_STANDARD 99)
 
-include_directories(.)
+include_directories(..)
 
 add_executable(ex2_agent_workspace
         main.c
@@ -14,6 +14,6 @@ add_executable(ex2_agent_workspace
         test_bus_lines.h)
 
 add_executable(visualize_sort
-    visualize_sort.c
-    sort_bus_lines.h
+        visualize_sort.c
+        sort_bus_lines.h
 )

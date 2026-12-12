@@ -2,7 +2,7 @@
 #define MAIN_H
 
 #include <stdbool.h>
-#include "sort_bus_lines.h"
+#include "../sort_bus_lines.h"
 
 /**
  * Validates command string against {"duration", "distance", "frequency", "name", "test"}.

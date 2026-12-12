@@ -1,4 +1,4 @@
-#include "test_bus_lines.h"
+#include "../test_bus_lines.h"
 #include <stdbool.h>
 #include <string.h>
 #include <stddef.h>

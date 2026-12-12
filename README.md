@@ -1,1 +1,0 @@
-# Party-On-The-C-Project

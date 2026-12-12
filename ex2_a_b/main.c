@@ -1,6 +1,6 @@
-﻿#include "sort_bus_lines.h"
-#include "test_bus_lines.h"
-#include "main.h"
+﻿#include "../sort_bus_lines.h"
+#include "../test_bus_lines.h"
+#include "../main.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
