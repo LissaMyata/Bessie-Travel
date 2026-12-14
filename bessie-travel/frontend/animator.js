@@ -1,5 +1,5 @@
 // TEAM_CONTRACT §7.3 — map and visual playback of backend search results.
-let map, hubLayer, explorationLayer, routeLayer, vehicleLayer;
+let map, hubLayer, explorationLayer, routeLayer, vehicleLayer, activeSearchLayer;
 let generation = 0;
 const pending = new Map();
 const hubColors = {
@@ -45,12 +45,14 @@ export function initMap(containerId) {
   routeLayer = L.layerGroup().addTo(map);
   hubLayer = L.layerGroup().addTo(map);
   vehicleLayer = L.layerGroup().addTo(map);
+  activeSearchLayer = L.layerGroup().addTo(map);
   return map;
 }
-export function renderHubMarkers(hubs) {
+export function renderHubMarkers(hubs, onSelectHub, getSelectionError = () => null) {
   if (!map || !hubLayer) throw new Error('Initialize the map first.');
   hubLayer.clearLayers();
   const coordinates = [];
+  const refreshActions = [];
   for (const hub of hubs) {
     const point = coords(hub);
     const color = hubColors[hub.hub_type] || '#64748b';
@@ -71,10 +73,48 @@ export function renderHubMarkers(hubs) {
       line.textContent = value;
       popup.append(line);
     }
+    if (typeof onSelectHub === 'function') {
+      const actions = document.createElement('div');
+      actions.className = 'hub-popup-actions';
+      const feedback = document.createElement('span');
+      feedback.setAttribute('role', 'status');
+      const buttons = [];
+      for (const [role, label] of [['origin', 'Set as origin'], ['destination', 'Set as destination']]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = `hub-select-button ${role}`;
+        button.textContent = label;
+        button.setAttribute('aria-label', `${label}: ${hub.name}`);
+        button.addEventListener('click', event => {
+          event.stopPropagation();
+          // app.js owns the search form and decides whether selection is allowed.
+          const error = onSelectHub(hub, role);
+          if (error) feedback.textContent = error;
+          else { feedback.textContent = ''; marker.closePopup(); }
+        });
+        buttons.push({ button, role });
+        actions.append(button);
+      }
+      const syncActions = () => {
+        const reasons = [];
+        for (const {button, role} of buttons) {
+          const reason = getSelectionError(hub, role);
+          button.disabled = Boolean(reason);
+          button.title = reason || '';
+          if (reason && !reasons.includes(reason)) reasons.push(reason);
+        }
+        feedback.textContent = reasons.join(' ');
+      };
+      // Refresh on popup opening and whenever the search form changes.
+      marker.on('popupopen', syncActions);
+      refreshActions.push(() => { if (marker.isPopupOpen()) syncActions(); });
+      popup.append(actions, feedback);
+    }
     marker.bindPopup(popup);
     coordinates.push(point);
   }
   if (coordinates.length) map.fitBounds(coordinates, { padding: [35, 35], maxZoom: 9, animate: false });
+  return () => { for (const refresh of refreshActions) refresh(); };
 }
 export function clearMapLayers() {
   // Cancel pending playback before removing layers; hub markers stay on the map.
@@ -82,32 +122,54 @@ export function clearMapLayers() {
   for (const [timer, resolve] of pending) { clearTimeout(timer); resolve(false); }
   pending.clear();
   explorationLayer?.clearLayers();
+  activeSearchLayer?.clearLayers();
   routeLayer?.clearLayers();
   vehicleLayer?.clearLayers();
   status('Ready to search');
 }
-export async function animateExplorationSteps(exploredSteps, intervalMs = 100, onDone) {
+export async function animateExplorationSteps(exploredSteps, intervalMs = 500, onDone) {
   const token = generation;
   if (!map) throw new Error('Initialize the map first.');
-  // Backend supplies exploration order and [latitude, longitude] coordinates.
   const steps = [...exploredSteps].sort((a,b) => a.step_index - b.step_index);
   const instant = reduceMotion() || intervalMs <= 0;
   status(`Exploring connections · 0/${steps.length}`);
-  // Fit to all explored edges so the user can see the playback.
   if (steps.length) map.fitBounds(steps.flatMap(s => [s.from_coords, s.to_coords]), { padding: [35,35], maxZoom: 9, animate: false });
-  // Large traces play in batches to keep animation duration manageable.
-  const batch = Math.max(1, Math.ceil(steps.length / 150));
+
+  // Small traces show every connection. Batch only large traces to cap playback time.
+  const batch = Math.max(1, Math.ceil(steps.length / 30));
   for (let i = 0; i < steps.length; i++) {
     if (token !== generation) return false;
     const step = steps[i];
+    const style = _getModeVisualStyle(step.mode);
     _drawSegment(step.from_coords, step.to_coords, {
-      ..._getModeVisualStyle(step.mode), weight: 2, opacity: .35
+      ...style, weight: 4, opacity: .8
     }, explorationLayer);
     if ((i+1) % batch === 0 || i === steps.length-1) {
-      status(`Exploring connections · ${i+1}/${steps.length}`);
+      activeSearchLayer.clearLayers();
+      // A contrasting outline and endpoint rings make the active edge visible,
+      // even when different services overlap at exactly the same coordinates.
+      _drawSegment(step.from_coords, step.to_coords, {
+        color: '#ffffff', weight: 11, opacity: .95
+      }, activeSearchLayer);
+      _drawSegment(step.from_coords, step.to_coords, {
+        ...style, weight: 7, opacity: 1
+      }, activeSearchLayer);
+      for (const point of [step.from_coords, step.to_coords]) {
+        L.circleMarker(point, {
+          radius: 11, color: style.color, weight: 3,
+          fillColor: '#ffffff', fillOpacity: .45, interactive: false
+        }).addTo(activeSearchLayer);
+      }
+      const mode = modeNames[step.mode] || step.mode;
+      status(`Exploring ${i+1}/${steps.length} · ${mode} · ${step.carrier_or_line || ''}`);
       if (!instant && !(await delay(intervalMs, token))) return false;
     }
   }
+  if (token !== generation) return false;
+  activeSearchLayer.clearLayers();
+  status(`Exploration complete · ${steps.length} connections examined`);
+  // Hold the finished search trace briefly before showing the winning path.
+  if (steps.length && !instant && !(await delay(1000, token))) return false;
   if (token !== generation) return false;
   if (onDone) await onDone();
   return token === generation;
@@ -117,7 +179,7 @@ export async function animateWinningRoute(bestPath) {
   if (!map) throw new Error('Initialize the map first.');
   if (!bestPath.length) { status('No route to display'); return true; }
   // Keep the search trace visible but dim it beneath the winning route.
-  explorationLayer.eachLayer(line => line.setStyle({ opacity: .13 }));
+  explorationLayer.eachLayer(line => line.setStyle({ opacity: .32 }));
   map.fitBounds(bestPath.flatMap(s => [coords(s.origin_hub), coords(s.destination_hub)]), { padding: [40,40], maxZoom: 10, animate: false });
   const instant = reduceMotion();
   const marker = L.circleMarker(coords(bestPath[0].origin_hub), {

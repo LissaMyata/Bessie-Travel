@@ -4,3 +4,17 @@
 
 /* Stage 2: search results and direct segment comparisons. */
 .route-segments{list-style:none;padding:0;margin:14px 0 0;display:grid;gap:12px}.route-leg{border-left:3px solid var(--mode-color);padding:4px 0 4px 11px;display:grid;gap:4px;overflow-wrap:anywhere}.leg-mode{font-size:.72rem;font-weight:800;text-transform:uppercase;letter-spacing:.07em;color:var(--muted)}.leg-endpoints{font-size:.84rem}.transfer-note{font-size:.75rem;background:#fff5e3;color:#754d17;padding:7px 9px;border-radius:6px;margin:5px 0}.secondary-button{justify-self:start;border:1px solid var(--border);border-radius:7px;padding:6px 9px;background:white;color:var(--accent-dark);font-size:.76rem;font-weight:700;margin:3px 0}.secondary-button:hover{background:#e8f5f3}.comparison-option{border-bottom:1px solid var(--border);padding:9px 0;font-size:.84rem}.comparison-option:last-child{border-bottom:0}#comparison-status{font-size:.78rem;color:var(--muted);margin:7px 0}
+
+/* Network management feedback */
+.network-refresh{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 14px}.network-refresh .form-status{margin:0}.form-status[data-state="error"]{color:#a52a2a}.form-status[data-state="success"]{color:#116e6a}.secondary-button:disabled{opacity:.55;cursor:not-allowed}
+
+/* Map marker actions for route endpoint selection. */
+.hub-popup-actions{display:grid;grid-template-columns:1fr;gap:6px;margin-top:8px;min-width:145px}
+.hub-select-button{border:1px solid var(--accent);border-radius:7px;padding:8px 10px;background:#fff;color:var(--accent-dark);font-size:.8rem;font-weight:700;text-align:center}
+.hub-select-button.origin{background:var(--accent);color:white}
+.hub-select-button.origin:hover{background:var(--accent-dark)}
+.hub-select-button.destination:hover{background:#e8f5f3}
+.hub-popup [role="status"]:empty{display:none}
+
+/* A hub selected at one endpoint cannot be selected at the other. */
+.hub-select-button:disabled,.hub-select-button:disabled:hover{background:#e8eded;color:#53656a;border-color:#cbd5d8;cursor:not-allowed;opacity:1}
