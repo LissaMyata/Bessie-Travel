@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bessie Travel | Multimodal route planner</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
+  <link rel="stylesheet" href="./styles.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./index.html"><span class="brand-mark" aria-hidden="true">↗</span><span>Bessie<span class="brand-accent"> Travel</span><small>MULTIMODAL ROUTE PLANNER</small></span></a>
+    <div class="network-status"><span id="connection-dot" class="status-dot"></span><span id="connection-status" role="status">Connecting…</span></div>
+  </header>
+  <main class="workspace">
+    <aside class="sidebar" aria-label="Journey planner">
+      <section class="panel search-panel" aria-labelledby="search-heading">
+        <p class="eyebrow">PLAN A JOURNEY</p>
+        <h1 id="search-heading">Where to next?</h1>
+        <p class="muted">Explore connections across the world.</p>
+        <form id="search-form">
+          <label for="origin-hub">From</label>
+          <select id="origin-hub" name="origin_hub_id" data-hub-select required><option value="">Select origin</option></select>
+          <label for="destination-hub">To</label>
+          <select id="destination-hub" name="destination_hub_id" data-hub-select required><option value="">Select destination</option></select>
+          <fieldset class="preferences"><legend>Optimize for</legend>
+            <div class="preference-grid">
+              <label><input type="radio" name="preference" value="fastest" checked><span><b>Fastest</b><small>Save time</small></span></label>
+              <label><input type="radio" name="preference" value="cheapest"><span><b>Cheapest</b><small>Save money</small></span></label>
+              <label><input type="radio" name="preference" value="balanced"><span><b>Balanced</b><small>Both</small></span></label>
+            </div>
+          </fieldset>
+          <button id="search-button" class="primary" type="submit" disabled>Find best route <span aria-hidden="true">→</span></button>
+          <p id="search-status" class="form-status" role="status">Route search will be connected in the next stage.</p>
+        </form>
+      </section>
+      <section class="panel" aria-labelledby="results-heading">
+        <div class="section-heading"><h2 id="results-heading">Your route</h2><span id="route-preference" class="tag" hidden></span></div>
+        <div id="route-empty" class="empty-state"><span aria-hidden="true" class="empty-icon">⌁</span><p>No route selected</p><small>Search for a connection to see its cost, duration and transfers.</small></div>
+        <div id="route-summary" hidden>
+          <div class="metrics">
+            <div><small>Duration</small><strong id="total-duration">—</strong></div>
+            <div><small>Cost (USD)</small><strong id="total-cost">—</strong></div>
+            <div><small>Distance</small><strong id="total-distance">—</strong></div>
+            <div><small>Transfers</small><strong id="transfer-count">—</strong></div>
+          </div>
+          <div id="transfer-alerts" role="status"></div>
+          <ol id="route-segments" class="route-segments"></ol>
+        </div>
+        <section id="segment-comparison" class="comparison" hidden aria-labelledby="comparison-heading">
+          <h3 id="comparison-heading">Compare this segment</h3>
+          <p id="comparison-status" role="status"></p>
+          <div id="comparison-options"></div>
+        </section>
+      </section>
+    </aside>
+    <section class="map-workspace" aria-labelledby="map-heading">
+      <div class="map-toolbar"><div><p class="eyebrow">LIVE NETWORK</p><h2 id="map-heading">Explore the world</h2></div><div class="counts"><span><b id="hub-count">—</b> hubs</span><span><b id="leg-count">—</b> legs</span></div></div>
+      <div class="map-frame"><div id="map" aria-label="Interactive transportation network map"></div><p id="map-status" class="map-status" role="status">Loading map…</p></div>
+      <div class="map-bottom"><div class="legend" aria-label="Transport mode legend"><span><i class="line bus"></i>Bus</span><span><i class="line train"></i>Train</span><span><i class="line flight"></i>Flight</span><span><i class="line walk"></i>Walk</span></div><span id="animation-status" class="muted" role="status">A* visualization pending</span></div>
+      <section class="panel network-panel" aria-labelledby="network-heading">
+        <div class="section-heading"><div><p class="eyebrow">NETWORK MANAGEMENT</p><h2 id="network-heading">Expand the network</h2></div><span class="tag">Developer tools</span></div>
+        <p class="muted">Create hubs and directed connections. Nearby walking links are generated by the backend.</p>
+        <div class="management-grid">
+          <details><summary>Add a hub</summary>
+            <form id="add-hub-form">
+              <label for="hub-name">Hub name</label><input id="hub-name" name="name" placeholder="Central Station" required>
+              <div class="field-grid"><div><label for="hub-city">City</label><input id="hub-city" name="city" required></div><div><label for="hub-country">Country</label><input id="hub-country" name="country" required></div></div>
+              <label for="hub-type">Hub type</label><select id="hub-type" name="hub_type" required><option value="bus_stop">Bus stop</option><option value="train_station">Train station</option><option value="airport">Airport</option><option value="multimodal_hub">Multimodal hub</option></select>
+              <div class="field-grid"><div><label for="hub-latitude">Latitude</label><input id="hub-latitude" name="latitude" type="number" min="-90" max="90" step="any" required></div><div><label for="hub-longitude">Longitude</label><input id="hub-longitude" name="longitude" type="number" min="-180" max="180" step="any" required></div></div>
+              <div class="field-grid"><div><label for="hub-buffer">Transfer buffer (min)</label><input id="hub-buffer" name="min_transfer_buffer_mins" type="number" min="0" step="1" placeholder="Optional"></div><div><label for="hub-iata">IATA code</label><input id="hub-iata" name="iata_code" pattern="[A-Z]{3}" maxlength="3" placeholder="TLV"></div></div>
+              <label for="hub-id">Custom ID (optional)</label><input id="hub-id" name="id" placeholder="Auto-generated if blank">
+              <button id="add-hub-button" class="primary" type="submit" disabled>Create hub</button><p id="hub-form-status" class="form-status" role="status">Submission pending JavaScript integration.</p>
+            </form>
+          </details>
+          <details><summary>Add a connection</summary>
+            <form id="add-leg-form">
+              <label for="leg-origin">Origin hub</label><select id="leg-origin" name="origin_hub_id" data-hub-select required><option value="">Select origin</option></select>
+              <label for="leg-destination">Destination hub</label><select id="leg-destination" name="destination_hub_id" data-hub-select required><option value="">Select destination</option></select>
+              <label for="leg-mode">Transport mode</label><select id="leg-mode" name="mode" required><option value="bus">Bus</option><option value="train">Train</option><option value="flight">Flight</option></select>
+              <label for="leg-carrier">Carrier / line</label><input id="leg-carrier" name="carrier_or_line" required placeholder="Line or operator name">
+              <div class="field-grid"><div><label for="leg-duration">Duration (min)</label><input id="leg-duration" name="duration_mins" type="number" min="1" step="1" required></div><div><label for="leg-cost">Cost (USD)</label><input id="leg-cost" name="cost_usd" type="number" min="0" step="any" required></div></div>
+              <div class="field-grid"><div><label for="leg-departure">Departure (UTC)</label><input id="leg-departure" name="departure_time_utc" type="time" step="60"></div><div><label for="leg-frequency">Frequency (min)</label><input id="leg-frequency" name="frequency_mins" type="number" min="1" step="1" placeholder="Optional"></div></div>
+              <label for="leg-distance">Distance (km)</label><input id="leg-distance" name="distance_km" type="number" min="0" step="any" placeholder="Auto-calculated if blank">
+              <label class="checkbox-label"><input name="is_active" type="checkbox" checked> Active connection</label>
+              <button id="add-leg-button" type="submit" class="primary" disabled>Create connection</button><p id="leg-form-status" class="form-status" role="status">Submission pending JavaScript integration.</p>
+            </form>
+          </details>
+        </div>
+      </section>
+    </section>
+  </main>
+  <footer>Bessie Travel · Network visualization &amp; route planning</footer>
+</body>
+</html>

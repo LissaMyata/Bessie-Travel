@@ -1,2 +1,6 @@
 .idea/
 cmake-build-debug/
+
+./bessie-travel/backend/BACKEND_PLAN.md
+
+./venv
