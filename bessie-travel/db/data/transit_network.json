@@ -721,6 +721,18 @@
       "min_transfer_buffer_mins": 150,
       "iata_code": "EZE",
       "created_at": "2026-12-14T20:22:00.000000+00:00"
+    },
+    {
+      "id": "hub_cpt_airport",
+      "name": "Cape Town International Airport",
+      "city": "Cape Town",
+      "country": "South Africa",
+      "hub_type": "airport",
+      "latitude": -33.9648,
+      "longitude": 18.6017,
+      "min_transfer_buffer_mins": 120,
+      "iata_code": "CPT",
+      "created_at": "2026-12-14T20:24:00.000000+00:00"
     }
   ],
   "transport_legs": [
@@ -2398,6 +2410,32 @@
       "distance_km": 10060.0,
       "cost_usd": 790.0,
       "departure_time_utc": "11:55",
+      "frequency_mins": null,
+      "is_active": true
+    },
+    {
+      "id": "leg_flt_ba59_lhr_cpt",
+      "origin_hub_id": "hub_lon_lhr",
+      "destination_hub_id": "hub_cpt_airport",
+      "mode": "flight",
+      "carrier_or_line": "British Airways BA59 Direct",
+      "duration_mins": 695,
+      "distance_km": 9675.0,
+      "cost_usd": 820.0,
+      "departure_time_utc": "19:15",
+      "frequency_mins": null,
+      "is_active": true
+    },
+    {
+      "id": "leg_flt_ek770_dxb_cpt",
+      "origin_hub_id": "hub_dxb_airport",
+      "destination_hub_id": "hub_cpt_airport",
+      "mode": "flight",
+      "carrier_or_line": "Emirates EK770",
+      "duration_mins": 580,
+      "distance_km": 7635.0,
+      "cost_usd": 490.0,
+      "departure_time_utc": "08:50",
       "frequency_mins": null,
       "is_active": true
     }
