@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 import importlib.util
 import os
 import threading
+import time
 import unittest
 from pathlib import Path
 from http.server import HTTPServer
@@ -51,7 +52,13 @@ class FrontendTests(unittest.TestCase):
         self.page.on('pageerror', lambda error: self.errors.append(str(error)))
         self.posts = []
         self.fail_search = False
+        self.geo_requests = []
+        self.geo_response = {"results": []}
+        self.geo_status = 200
         def backend_fetch(path, options):
+            if path.startswith('https://api.geoapify.com/v1/geocode/reverse?'):
+                self.geo_requests.append(path)
+                return {'status':self.geo_status,'body':json.dumps(self.geo_response)}
             if not path.startswith('/api/'):
                 raise ValueError('Only local mock API paths are allowed')
             method = options.get('method', 'GET')
@@ -75,7 +82,7 @@ class FrontendTests(unittest.TestCase):
         self.page.add_style_tag(path=str(HERE.parent/'styles.css'))
         self.page.add_script_tag(path=str(HERE/'leaflet_stub.js'))
         self.page.evaluate("""() => {window.fetch = async (path, options = {}) => {
-          const response = await window.mockFetch(path, options);
+          const response = await window.mockFetch(path, {method:options.method, body:options.body, headers:options.headers});
           return new Response(response.body, {status: response.status, headers: {'Content-Type':'application/json'}});
         };}""")
         def module_url(source): return 'data:text/javascript;base64,' + base64.b64encode(source.encode()).decode()
@@ -116,6 +123,86 @@ class FrontendTests(unittest.TestCase):
     def fill_leg(self):
         self.open_form('add-leg-form'); self.select('leg-origin',JRS);self.select('leg-destination',TLV)
         for id,value in {'leg-carrier':'Test UI Bus','leg-duration':'45','leg-cost':'4.50','leg-frequency':'15'}.items(): self.field(id).fill(value)
+
+    def click_location(self, lat, lon):
+        self.page.evaluate('([lat,lon]) => window.__testMap.clickAt(lat,lon)', [lat,lon])
+        expect(self.page.locator('.new-hub-popup')).to_be_visible()
+    def confirm_location(self):
+        self.page.get_by_role('button',name='Add hub here',exact=True).click()
+        expect(self.page.locator('.new-hub-popup')).to_have_count(0)
+
+    def test_map_location_cancel_does_not_change_form(self):
+        self.fill_hub()
+        self.click_location(48.8, 2.3)
+        self.page.get_by_role('button',name='Cancel',exact=True).click()
+        expect(self.field('hub-latitude')).to_have_value('32.0552')
+        expect(self.field('hub-city')).to_have_value('Tel Aviv')
+        self.assertEqual(self.posts, [])
+
+    def test_map_location_populates_draft_nearby_hub(self):
+        self.click_location(32.0552, 34.7848); self.confirm_location()
+        expect(self.field('hub-latitude')).to_have_value('32.055200')
+        expect(self.field('hub-longitude')).to_have_value('34.784800')
+        expect(self.field('hub-city')).to_have_value('Tel Aviv')
+        expect(self.field('hub-country')).to_have_value('Israel')
+        expect(self.field('hub-count')).to_have_text('8')
+        self.assertEqual(self.posts, [])
+        self.field('hub-name').fill('Map Test Hub')
+        self.field('add-hub-button').click()
+        expect(self.field('hub-count')).to_have_text('9')
+        self.assertEqual(self.posts[-1][1]['latitude'], 32.0552)
+
+    def test_map_location_unknown_clears_previous_location(self):
+        self.fill_hub()
+        self.click_location(0, -150); self.confirm_location()
+        expect(self.field('hub-latitude')).to_have_value('0.000000')
+        expect(self.field('hub-longitude')).to_have_value('-150.000000')
+        expect(self.field('hub-city')).to_have_value('')
+        expect(self.field('hub-country')).to_have_value('')
+        expect(self.field('hub-name')).to_have_value('Test UI Stop')
+        self.assertEqual(self.posts, [])
+        self.assertEqual(self.geo_requests, [])
+
+    def test_worldwide_lookup_accepts_only_reliable_result(self):
+        self.open_form('add-hub-form'); self.field('geocoding-key').fill('test-key')
+        self.geo_response = {'results':[{'city':'Berlin','country':'Germany','distance':40,'result_type':'street','rank':{'confidence_city_level':.95}}]}
+        self.click_location(52.52,13.405); self.confirm_location()
+        expect(self.field('hub-city')).to_have_value('Berlin')
+        expect(self.field('hub-country')).to_have_value('Germany')
+        expect(self.field('hub-latitude')).to_have_value('52.520000')
+        self.geo_response['results'][0]['rank']['confidence_city_level'] = .3
+        self.click_location(52.53,13.4); self.confirm_location()
+        expect(self.field('hub-location-status')).to_contain_text('No sufficiently reliable')
+        expect(self.field('hub-city')).to_have_value('')
+        expect(self.field('hub-country')).to_have_value('')
+        self.assertEqual(len(self.geo_requests), 2)
+        self.assertEqual(self.posts, [])
+
+    def test_worldwide_lookup_failure_keeps_coordinates(self):
+        self.open_form('add-hub-form'); self.field('geocoding-key').fill('test-key')
+        self.geo_status = 503
+        self.click_location(52.52,13.405); self.confirm_location()
+        expect(self.field('hub-location-status')).to_contain_text('Location lookup unavailable')
+        expect(self.field('hub-latitude')).to_have_value('52.520000')
+        expect(self.field('hub-city')).to_have_value('')
+        self.assertEqual(self.posts, [])
+
+    def test_manual_location_edits_ignore_late_geocoding(self):
+        self.open_form('add-hub-form'); self.field('geocoding-key').fill('test-key')
+        self.page.evaluate("""() => {
+            const previous = window.fetch;
+            window.fetch = (url, opts) => String(url).startsWith('https://api.geoapify.com/')
+                ? new Promise(resolve => {window.finishLookup = () => resolve(new Response(JSON.stringify({results:[{city:'Berlin',country:'Germany',distance:1,result_type:'street',rank:{confidence_city_level:1}}]}), {status:200}));})
+                : previous(url, opts);
+        }""")
+        self.click_location(52.52,13.405); self.confirm_location()
+        self.field('hub-city').fill('Manual city')
+        self.field('hub-country').fill('Manual country')
+        self.page.evaluate('window.finishLookup()')
+        self.page.wait_for_timeout(100)
+        expect(self.field('hub-city')).to_have_value('Manual city')
+        expect(self.field('hub-country')).to_have_value('Manual country')
+        self.assertEqual(self.posts, [])
 
     def test_initial_network_and_search_disabled(self):
         expect(self.field('hub-count')).to_have_text('8')
@@ -183,6 +270,7 @@ class FrontendTests(unittest.TestCase):
 
     def test_map_selection_respects_distinct_endpoints(self):
         popup=self.popup('Gare du Nord')
+        expect(self.page.locator('.new-hub-popup')).to_have_count(0)
         popup.get_by_role('button',name='Set as origin: Gare du Nord').click()
         expect(self.field('origin-hub')).to_have_value(PAR)
         expect(self.field('origin-query')).to_have_value(re.compile('Gare du Nord'))
@@ -234,6 +322,16 @@ class FrontendTests(unittest.TestCase):
         self.select('destination-hub',AMS)
         self.assertEqual(self.page.evaluate('window.__testMap.groups.map(g => g.layers.length)'),[0,0,8,0,0])
 
+    def test_playback_takes_about_ten_seconds(self):
+        self.page.emulate_media(reduced_motion='no-preference')
+        self.choose_route(); self.search()
+        expect(self.field('animation-status')).to_contain_text('Exploring')
+        start = time.monotonic()
+        expect(self.field('animation-status')).to_have_text('Route complete · 5 legs', timeout=15000)
+        elapsed = time.monotonic() - start
+        self.assertGreaterEqual(elapsed, 9.0)
+        self.assertLess(elapsed, 12.5)
+
     def test_changing_endpoint_cancels_running_animation(self):
         self.page.emulate_media(reduced_motion='no-preference')
         self.choose_route(); self.search()
@@ -242,7 +340,7 @@ class FrontendTests(unittest.TestCase):
         self.select('destination-hub',AMS)
         expect(self.field('animation-status')).to_have_text('Ready to search')
         # Longer than one playback interval: stale work must not redraw a route.
-        self.page.wait_for_timeout(650)
+        self.page.wait_for_timeout(1100)
         self.assertEqual(self.page.evaluate('window.__testMap.groups.map(g => g.layers.length)'),[0,0,8,0,0])
         expect(self.field('route-summary')).to_be_hidden()
 

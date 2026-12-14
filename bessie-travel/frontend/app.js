@@ -1,8 +1,10 @@
 // TEAM_CONTRACT §7.4 — network initialization, route search and segment comparison.
 import { fetchHubs, fetchLegs, searchBestRoute, compareSegment, submitNewHub, submitNewLeg } from './api.js';
-import { initMap, renderHubMarkers, clearMapLayers, animateExplorationSteps, animateWinningRoute } from './animator.js';
+import { initMap, enableMapHubCreation, renderHubMarkers, clearMapLayers, animateExplorationSteps, animateWinningRoute } from './animator.js';
 
 const $ = id => document.getElementById(id);
+const SEARCH_PLAYBACK_MS = 10000;
+const EXPLORATION_SHARE = 0.7;
 const modeNames = { bus: 'Bus', train: 'Train', flight: 'Flight', walk_transfer: 'Walk' };
 const modeColors = { bus: '#f97316', train: '#2563eb', flight: '#9333ea', walk_transfer: '#10b981' };
 const preferences = { fastest: 'Fastest', cheapest: 'Cheapest', balanced: 'Balanced' };
@@ -346,11 +348,18 @@ async function onSearchFormSubmit(event) {
     return;
   }
   try {
-    await animateExplorationSteps(result.explored_steps ?? [], 500, async () => {
+    const steps = result.explored_steps ?? [];
+    const path = result.found ? result.best_path ?? [] : [];
+    // Give both phases a share of the budget, or all of it to the only phase.
+    const explorationMs = steps.length
+      ? (path.length ? SEARCH_PLAYBACK_MS * EXPLORATION_SHARE : SEARCH_PLAYBACK_MS)
+      : 0;
+    const routeMs = path.length ? SEARCH_PLAYBACK_MS - explorationMs : 0;
+    await animateExplorationSteps(steps, 500, async () => {
       if (token !== searchVersion) return;
-      if (result.found) await animateWinningRoute(result.best_path);
+      if (result.found) await animateWinningRoute(path, routeMs);
       else text('animation-status', 'Exploration complete · no route found');
-    });
+    }, explorationMs);
   } catch (error) {
     if (token === searchVersion) text('animation-status', `Animation failed: ${error.message}`);
   }
@@ -484,7 +493,97 @@ async function submitNetworkForm(event, kind) {
     }
   } finally { busy = false; updateControls(); }
 }
-function onAddHubFormSubmit(event) { return submitNetworkForm(event, 'hub'); }
+// Suggest a location without creating a hub or changing its clicked coordinates.
+let locationVersion = 0, locationRequest = null;
+function cancelLocationLookup() {
+  locationVersion++;
+  locationRequest?.abort();
+  locationRequest = null;
+}
+function kmBetween(lat, lon, hub) {
+  const radians = n => n * Math.PI / 180;
+  const a = Math.sin(radians(hub.latitude-lat)/2)**2 +
+    Math.cos(radians(lat))*Math.cos(radians(hub.latitude))*Math.sin(radians(hub.longitude-lon)/2)**2;
+  return 6371 * 2 * Math.asin(Math.sqrt(Math.min(1, Math.max(0, a))));
+}
+function nearbyLocation(lat, lon) {
+  // Heuristic, not boundary data: require a hub within 1 km and no conflicting
+  // city/country within 3 km. Do not copy labels from distant hubs.
+  const nearby = hubSearchIndex.map(({hub}) => ({hub, km: kmBetween(lat, lon, hub)}))
+    .filter(x => x.km <= 3).sort((a,b) => a.km-b.km);
+  const first = nearby[0];
+  if (!first || first.km > 1 || !first.hub.city?.trim() || !first.hub.country?.trim()) return null;
+  const key = h => `${normalizeHubText(h.city)}|${normalizeHubText(h.country)}`;
+  if (nearby.some(x => key(x.hub) !== key(first.hub))) return null;
+  return {city:first.hub.city, country:first.hub.country};
+}
+function setLocationSuggestion(suggestion, message, external = false) {
+  if (suggestion) {
+    $('hub-city').value = suggestion.city;
+    $('hub-country').value = suggestion.country;
+  }
+  text('hub-location-status', message);
+  if (external) {
+    const link = node('a', 'Geoapify');
+    link.href = 'https://www.geoapify.com/'; link.target = '_blank'; link.rel = 'noopener noreferrer';
+    $('hub-location-status').append(' · Powered by ', link, ' · © OpenStreetMap contributors');
+  }
+}
+async function lookupLocation(lat, lon, key, token) {
+  const controller = new AbortController();
+  locationRequest = controller;
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const url = new URL('https://api.geoapify.com/v1/geocode/reverse');
+    url.search = new URLSearchParams({lat:String(lat), lon:String(lon), format:'json', lang:'en', limit:'1', apiKey:key});
+    const response = await fetch(url.toString(), {signal:controller.signal, credentials:'omit'});
+    if (!response.ok) throw new Error('Location lookup unavailable');
+    const data = await response.json();
+    if (token !== locationVersion) return;
+    const result = data.results?.[0];
+    // Conservative local acceptance rules, not calibrated probabilities.
+    const city = typeof result?.city === 'string' ? result.city.trim() : '';
+    const country = typeof result?.country === 'string' ? result.country.trim() : '';
+    const confidence = result?.rank?.confidence_city_level;
+    const meters = result?.distance;
+    if (city && country && Number.isFinite(confidence) && confidence >= .8 &&
+        Number.isFinite(meters) && meters >= 0 && meters <= 1000 &&
+        ['amenity','building','street','suburb','district','postcode','city'].includes(result.result_type)) {
+      setLocationSuggestion({city,country}, 'Suggested city and country. Verify before creating the hub.', true);
+    } else {
+      setLocationSuggestion(null, 'No sufficiently reliable city and country found. Enter them manually.', true);
+    }
+  } catch {
+    if (token === locationVersion) setLocationSuggestion(null, 'Location lookup unavailable. Enter city and country manually.');
+  } finally {
+    clearTimeout(timer);
+    if (locationRequest === controller) locationRequest = null;
+  }
+}
+function prepareHubAtLocation(lat, lon) {
+  if (busy || searching || !networkReady) return 'Please wait until the current request finishes.';
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat)>90 || Math.abs(lon)>180) return 'Invalid coordinates.';
+  cancelLocationLookup();
+  const form = $('add-hub-form');
+  form.closest('details').open = true;
+  $('hub-latitude').value = lat.toFixed(6);
+  $('hub-longitude').value = lon.toFixed(6);
+  // Old location labels must not be reused for a different map point.
+  $('hub-city').value = ''; $('hub-country').value = '';
+  formStatus('hub-form-status', 'Map coordinates filled. Complete and review the form, then click Create hub.');
+  const key = $('geocoding-key').value.trim();
+  if (key) {
+    setLocationSuggestion(null, 'Looking up city and country…');
+    void lookupLocation(lat, lon, key, locationVersion);
+  } else {
+    const suggestion = nearbyLocation(lat, lon);
+    setLocationSuggestion(suggestion, suggestion ? 'Estimated from a nearby hub (within 1 km). Verify city and country.' : 'No reliable nearby hub. Enter city and country manually, or configure worldwide lookup.');
+  }
+  form.scrollIntoView({block:'nearest'});
+  $('hub-name').focus({preventScroll:true});
+  return null;
+}
+function onAddHubFormSubmit(event) { cancelLocationLookup(); return submitNetworkForm(event, 'hub'); }
 function onAddLegFormSubmit(event) { return submitNetworkForm(event, 'leg'); }
 async function onRefreshNetwork() {
   if (busy || searching) return;
@@ -496,7 +595,7 @@ async function onRefreshNetwork() {
   finally { busy = false; updateControls(); }
 }
 async function initialize() {
-  try { initMap('map'); mapReady = true; }
+  try { initMap('map'); enableMapHubCreation(prepareHubAtLocation); mapReady = true; }
   catch (error) { text('map-status', error.message); }
   busy = true; updateControls();
   try {
@@ -516,6 +615,13 @@ $('search-form').addEventListener('change', event => {
 });
 hubPickers = ['origin', 'destination'].map(createHubPicker);
 $('add-hub-form').addEventListener('submit', onAddHubFormSubmit);
+$('add-hub-form').addEventListener('input', event => {
+  if (['hub-latitude','hub-longitude','hub-city','hub-country'].includes(event.target.id)) {
+    cancelLocationLookup();
+    text('hub-location-status', 'Location edited manually. Verify coordinates, city and country.');
+  }
+});
+$('add-hub-form').addEventListener('reset', () => { cancelLocationLookup(); text('hub-location-status', ''); });
 $('add-leg-form').addEventListener('submit', onAddLegFormSubmit);
 $('add-leg-form').addEventListener('change', event => updateControls(event.target.id));
 $('refresh-network').addEventListener('click', onRefreshNetwork);

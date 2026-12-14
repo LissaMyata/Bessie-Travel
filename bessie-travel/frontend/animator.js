@@ -33,6 +33,11 @@ function delay(ms, token) {
     pending.set(timer, resolve);
   });
 }
+// Schedule against a monotonic clock so drawing overhead does not accumulate.
+function delayUntil(deadline, token) {
+  const remaining = deadline - performance.now();
+  return remaining > 0 ? delay(remaining, token) : Promise.resolve(token === generation);
+}
 export function initMap(containerId) {
   if (map) return map;
   if (!globalThis.L) throw new Error('Leaflet could not load. Check your internet connection.');
@@ -48,6 +53,40 @@ export function initMap(containerId) {
   activeSearchLayer = L.layerGroup().addTo(map);
   return map;
 }
+// Only clicks on the map background open this prompt; hub markers do not bubble.
+export function enableMapHubCreation(onConfirm) {
+  map.on('click', event => {
+    const point = event.latlng.wrap();
+    const popup = L.popup().setLatLng(point);
+    const content = document.createElement('div');
+    content.className = 'hub-popup new-hub-popup';
+    const title = document.createElement('strong');
+    title.textContent = 'Add a hub here?';
+    const coordinates = document.createElement('span');
+    coordinates.textContent = `${point.lat.toFixed(6)}, ${point.lng.toFixed(6)}`;
+    const hint = document.createElement('span');
+    hint.textContent = 'Fill the Add Hub form with this location. Nothing is saved yet.';
+    const actions = document.createElement('div');
+    actions.className = 'hub-popup-actions';
+    const yes = document.createElement('button');
+    yes.type = 'button'; yes.className = 'hub-select-button origin';
+    yes.textContent = 'Add hub here';
+    const no = document.createElement('button');
+    no.type = 'button'; no.className = 'hub-select-button destination';
+    no.textContent = 'Cancel';
+    const feedback = document.createElement('span');
+    feedback.setAttribute('role', 'status');
+    yes.addEventListener('click', () => {
+      const error = onConfirm(point.lat, point.lng);
+      if (error) feedback.textContent = error;
+      else map.closePopup(popup);
+    });
+    no.addEventListener('click', () => map.closePopup(popup));
+    actions.append(yes, no);
+    content.append(title, coordinates, hint, actions, feedback);
+    popup.setContent(content).openOn(map);
+  });
+}
 export function renderHubMarkers(hubs, onSelectHub, getSelectionError = () => null) {
   if (!map || !hubLayer) throw new Error('Initialize the map first.');
   hubLayer.clearLayers();
@@ -57,7 +96,7 @@ export function renderHubMarkers(hubs, onSelectHub, getSelectionError = () => nu
     const point = coords(hub);
     const color = hubColors[hub.hub_type] || '#64748b';
     const marker = L.circleMarker(point, {
-      radius: 7, color: '#ffffff', weight: 2, fillColor: color, fillOpacity: 0.95
+      radius: 7, bubblingMouseEvents: false, color: '#ffffff', weight: 2, fillColor: color, fillOpacity: 0.95
     }).addTo(hubLayer);
     const tooltip = document.createElement('span');
     tooltip.textContent = hub.name;
@@ -127,7 +166,7 @@ export function clearMapLayers() {
   vehicleLayer?.clearLayers();
   status('Ready to search');
 }
-export async function animateExplorationSteps(exploredSteps, intervalMs = 500, onDone) {
+export async function animateExplorationSteps(exploredSteps, intervalMs = 500, onDone, durationMs) {
   const token = generation;
   if (!map) throw new Error('Initialize the map first.');
   const steps = [...exploredSteps].sort((a,b) => a.step_index - b.step_index);
@@ -135,8 +174,14 @@ export async function animateExplorationSteps(exploredSteps, intervalMs = 500, o
   status(`Exploring connections · 0/${steps.length}`);
   if (steps.length) map.fitBounds(steps.flatMap(s => [s.from_coords, s.to_coords]), { padding: [35,35], maxZoom: 9, animate: false });
 
-  // Small traces show every connection. Batch only large traces to cap playback time.
+  // Small traces show every connection; large traces use at most 30 batches.
   const batch = Math.max(1, Math.ceil(steps.length / 30));
+  const batchCount = Math.ceil(steps.length / batch);
+  const totalMs = durationMs ?? (batchCount * intervalMs + 1000);
+  const holdMs = Math.min(1000, totalMs / 4);
+  const batchMs = batchCount ? (totalMs - holdMs) / batchCount : 0;
+  const start = performance.now();
+  let playedBatches = 0;
   for (let i = 0; i < steps.length; i++) {
     if (token !== generation) return false;
     const step = steps[i];
@@ -162,26 +207,33 @@ export async function animateExplorationSteps(exploredSteps, intervalMs = 500, o
       }
       const mode = modeNames[step.mode] || step.mode;
       status(`Exploring ${i+1}/${steps.length} · ${mode} · ${step.carrier_or_line || ''}`);
-      if (!instant && !(await delay(intervalMs, token))) return false;
+      playedBatches++;
+      if (!instant && !(await delayUntil(start + playedBatches * batchMs, token))) return false;
     }
   }
   if (token !== generation) return false;
   activeSearchLayer.clearLayers();
   status(`Exploration complete · ${steps.length} connections examined`);
   // Hold the finished search trace briefly before showing the winning path.
-  if (steps.length && !instant && !(await delay(1000, token))) return false;
+  if (steps.length && !instant && !(await delayUntil(start + totalMs, token))) return false;
   if (token !== generation) return false;
   if (onDone) await onDone();
   return token === generation;
 }
-export async function animateWinningRoute(bestPath) {
+export async function animateWinningRoute(bestPath, durationMs) {
   const token = generation;
   if (!map) throw new Error('Initialize the map first.');
   if (!bestPath.length) { status('No route to display'); return true; }
   // Keep the search trace visible but dim it beneath the winning route.
   explorationLayer.eachLayer(line => line.setStyle({ opacity: .32 }));
   map.fitBounds(bestPath.flatMap(s => [coords(s.origin_hub), coords(s.destination_hub)]), { padding: [40,40], maxZoom: 10, animate: false });
-  const instant = reduceMotion();
+  const instant = reduceMotion() || durationMs === 0;
+  // Each leg and transfer gets one share of the winning-route time budget.
+  const framesPerLeg = 20;
+  const unitCount = framesPerLeg * (bestPath.length + bestPath.filter(s => s.is_transfer).length);
+  const frameMs = (durationMs ?? unitCount * 30) / unitCount;
+  const start = performance.now();
+  let playedUnits = 0;
   const marker = L.circleMarker(coords(bestPath[0].origin_hub), {
     radius: 9, color: '#fff', weight: 3, fillColor: '#116e6a', fillOpacity: 1, interactive: false
   }).addTo(vehicleLayer);
@@ -192,16 +244,18 @@ export async function animateWinningRoute(bestPath) {
     const mode = modeNames[segment.mode] || segment.mode;
     if (segment.is_transfer) {
       status(`Transfer at ${segment.origin_hub.name} · ${segment.transfer_penalty_mins} min`);
-      if (!instant && !(await delay(600, token))) return false;
+      playedUnits += framesPerLeg;
+      if (!instant && !(await delayUntil(start + playedUnits * frameMs, token))) return false;
     }
     status(`Winning route · ${i+1}/${bestPath.length} · ${mode}`);
     _drawSegment(from, to, { ...style, opacity: 1 }, routeLayer);
     marker.setStyle({ fillColor: style.color });
     marker.setLatLng(from);
     if (!instant) {
-      for (let frame = 1; frame <= 20; frame++) {
-        if (!(await delay(30, token))) return false;
-        const t = frame/20;
+      for (let frame = 1; frame <= framesPerLeg; frame++) {
+        playedUnits++;
+        if (!(await delayUntil(start + playedUnits * frameMs, token))) return false;
+        const t = frame/framesPerLeg;
         marker.setLatLng([from[0]+(to[0]-from[0])*t, from[1]+(to[1]-from[1])*t]);
       }
     }
