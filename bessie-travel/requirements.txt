@@ -1,0 +1,13 @@
+# Bessie Travel — Python 3.11+ Virtual Environment Requirements
+# Install with: pip install -r requirements.txt
+
+# Backend API & ASGI Server
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.9.0
+
+# Testing & FastAPI TestClient
+pytest>=8.0.0
+httpx>=0.27.0
+
+# Note: The DB layer (db/storage/) uses Python Standard Library only.
