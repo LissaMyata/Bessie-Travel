@@ -18,3 +18,16 @@
 
 /* A hub selected at one endpoint cannot be selected at the other. */
 .hub-select-button:disabled,.hub-select-button:disabled:hover{background:#e8eded;color:#53656a;border-color:#cbd5d8;cursor:not-allowed;opacity:1}
+
+/* Searchable route endpoint comboboxes. Keep the hub IDs in the hidden selects. */
+.hub-combobox{position:relative;min-width:0}
+.hub-combobox select[hidden],.hub-suggestions[hidden]{display:none!important}
+.hub-suggestions{position:absolute;z-index:20;top:calc(100% + 4px);left:0;right:0;background:#fff;border:1px solid #cad7db;border-radius:9px;box-shadow:0 6px 20px #20364726;overflow:hidden}
+.hub-suggestions ul{list-style:none;padding:0;margin:0;max-height:240px;overflow-y:auto;overscroll-behavior:contain}
+.hub-suggestion{display:grid;gap:3px;padding:9px 11px;cursor:pointer;border-bottom:1px solid #eef2f3;overflow-wrap:anywhere;font-size:.85rem}
+.hub-suggestion:last-child{border-bottom:0}
+.hub-suggestion:hover,.hub-suggestion[aria-selected="true"]{background:#e8f5f3;color:var(--accent-dark)}
+.hub-suggestion small,.hub-suggestion-hint{font-size:.75rem;color:var(--muted)}
+.hub-suggestion-hint{padding:9px 11px;margin:0}
+.hub-suggestion-hint:empty{display:none}
+.hub-combobox input:disabled{background:#eef2f3;color:var(--muted)}

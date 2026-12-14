@@ -10,6 +10,7 @@ const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD
 const distance = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
 let mapReady = false;
 let refreshMapSelection = () => {};
+let hubPickers = [];
 let searchVersion = 0, comparisonVersion = 0;
 let networkReady = false, busy = false, searching = false, hubCount = 0;
 // Keep the opposite endpoint unavailable, without changing an existing selection.
@@ -38,6 +39,7 @@ function updateControls(changedId) {
   for (const input of $('search-form').querySelectorAll('select, input[name="preference"]')) {
     input.disabled = locked || !networkReady;
   }
+  for (const picker of hubPickers) picker.sync();
   refreshMapSelection();
 }
 function formStatus(id, message, state = '') {
@@ -56,13 +58,154 @@ function node(tag, value, className) {
   if (className) element.className = className;
   return element;
 }
+// Normalize names for accent-, case- and punctuation-insensitive matching.
+function normalizeHubText(value) {
+  return String(value ?? '').normalize('NFKD').toLowerCase().replace(/\p{M}/gu, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+// Optimal string alignment distance: insertion, deletion, substitution or adjacent swap.
+function typoDistance(a, b) {
+  let older = null, previous = Array.from({length: b.length + 1}, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(row[j-1]+1, previous[j]+1, previous[j-1]+(a[i-1] !== b[j-1] ? 1 : 0));
+      if (i > 1 && j > 1 && a[i-1] === b[j-2] && a[i-2] === b[j-1]) {
+        row[j] = Math.min(row[j], older[j-2]+1);
+      }
+    }
+    older = previous; previous = row;
+  }
+  return previous[b.length];
+}
+function indexHub(hub) {
+  const fields = [hub.city, hub.country, hub.name, hub.iata_code].map(normalizeHubText).filter(Boolean);
+  return {hub, fields, words: [...new Set(fields.flatMap(field => field.split(' ')))]};
+}
+function hubMatchScore(entry, query) {
+  if (!query) return 0;
+  if (entry.fields.includes(query)) return 0;
+  let total = 0;
+  for (const token of query.split(' ')) {
+    let best = Infinity;
+    for (const word of entry.words) {
+      if (word === token) best = Math.min(best, 1);
+      else if (word.startsWith(token)) best = Math.min(best, 2);
+      else if (token.length >= 3 && word.includes(token)) best = Math.min(best, 3);
+      else if (token.length >= 4) {
+        const tolerance = token.length >= 8 ? 2 : 1;
+        if (Math.abs(word.length-token.length) <= tolerance) {
+          const edits = typoDistance(token, word);
+          if (edits <= tolerance) best = Math.min(best, 5 + edits);
+        }
+      }
+    }
+    if (!Number.isFinite(best)) return Infinity;
+    total += best;
+  }
+  return total;
+}
+function hubLabel(hub) {
+  return `${hub.city} · ${hub.name}${hub.iata_code ? ` (${hub.iata_code})` : ''} — ${hub.country}`;
+}
+let hubSearchIndex = [];
+// The text box is just a search UI. The hidden select remains the authoritative hub ID.
+function createHubPicker(role) {
+  const input = $(`${role}-query`), select = $(`${role}-hub`);
+  const menu = $(`${role}-menu`), list = $(`${role}-suggestions`), hint = $(`${role}-hint`);
+  let lastValue = select.value, matches = [], active = -1;
+  function highlight(index) {
+    active = index;
+    [...list.children].forEach((el, i) => el.setAttribute('aria-selected', String(i === active)));
+    if (active >= 0) {
+      input.setAttribute('aria-activedescendant', list.children[active].id);
+      list.children[active].scrollIntoView({block:'nearest'});
+    } else input.removeAttribute('aria-activedescendant');
+  }
+  function close() {
+    menu.hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    active = -1;
+  }
+  function render() {
+    if (input.disabled) return close();
+    const query = select.value ? '' : normalizeHubText(input.value);
+    const available = new Set([...select.options].filter(o => o.value && !o.disabled).map(o => o.value));
+    const ranked = hubSearchIndex.filter(entry => available.has(entry.hub.id))
+      .map(entry => ({hub:entry.hub, score:hubMatchScore(entry,query)}))
+      .filter(entry => Number.isFinite(entry.score)).sort((a,b) => a.score-b.score);
+    matches = ranked.slice(0,30).map(entry => entry.hub);
+    list.replaceChildren();
+    matches.forEach((hub,i) => {
+      const option = node('li', undefined, 'hub-suggestion');
+      option.id = `${role}-suggestion-${i}`;
+      option.dataset.hubId = hub.id;
+      option.setAttribute('role','option');
+      option.setAttribute('aria-selected','false');
+      option.append(node('strong',hub.name), node('small',`${hub.city}, ${hub.country}${hub.iata_code ? ` · ${hub.iata_code}` : ''}`));
+      list.append(option);
+    });
+    hint.textContent = !matches.length ? 'No available hubs match. Try another spelling.' :
+      ranked.length > matches.length ? `Showing ${matches.length} of ${ranked.length} hubs. Type to narrow results.` : '';
+    menu.hidden = false;
+    input.setAttribute('aria-expanded','true');
+    highlight(-1);
+  }
+  function choose(hub) {
+    if (input.disabled || !hub || hubSelectionError(hub, role)) return;
+    close();
+    if (select.value !== hub.id) {
+      select.value = hub.id;
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+    } else input.value = hubLabel(hub);
+  }
+  input.addEventListener('focus', () => { if (select.value) input.select(); render(); });
+  input.addEventListener('click', () => { if (menu.hidden) render(); });
+  input.addEventListener('input', () => {
+    if (select.value) {
+      select.value = ''; lastValue = '';
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+    }
+    render();
+  });
+  input.addEventListener('blur', close);
+  list.addEventListener('pointerdown', event => event.preventDefault());
+  list.addEventListener('click', event => {
+    const option = event.target.closest('[role="option"]');
+    if (option) choose(matches.find(hub => hub.id === option.dataset.hubId));
+  });
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { close(); return; }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (menu.hidden) render();
+      if (matches.length) highlight(active < 0 ? (event.key === 'ArrowDown' ? 0 : matches.length-1) :
+        (active + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
+    } else if (event.key === 'Enter' && (!menu.hidden || !select.value)) {
+      event.preventDefault();
+      if (active >= 0) choose(matches[active]);
+    }
+  });
+  return {sync() {
+    input.disabled = select.disabled;
+    if (select.value !== lastValue) {
+      lastValue = select.value;
+      const hub = hubSearchIndex.find(entry => entry.hub.id === lastValue)?.hub;
+      input.value = hub ? hubLabel(hub) : '';
+      close();
+    } else if (input.disabled) close();
+    else if (!menu.hidden) render();
+  }};
+}
 function populateHubDropdowns(hubs) {
   const sorted = [...hubs].sort((a, b) => a.city.localeCompare(b.city) || a.name.localeCompare(b.name));
+  hubSearchIndex = sorted.map(indexHub);
   for (const select of document.querySelectorAll('[data-hub-select]')) {
     const previous = select.value;
     select.replaceChildren(new Option(select.name === 'origin_hub_id' ? 'Select origin' : 'Select destination', ''));
     for (const hub of sorted) {
-      select.add(new Option(`${hub.city} · ${hub.name}${hub.iata_code ? ` (${hub.iata_code})` : ''} — ${hub.country}`, hub.id));
+      select.add(new Option(hubLabel(hub), hub.id));
     }
     if (sorted.some(hub => hub.id === previous)) select.value = previous;
   }
@@ -368,7 +511,10 @@ async function initialize() {
   } finally { busy = false; updateControls(); }
 }
 $('search-form').addEventListener('submit', onSearchFormSubmit);
-$('search-form').addEventListener('change', onSearchSelectionChanged);
+$('search-form').addEventListener('change', event => {
+  if (event.target.matches('select, input[name="preference"]')) onSearchSelectionChanged(event);
+});
+hubPickers = ['origin', 'destination'].map(createHubPicker);
 $('add-hub-form').addEventListener('submit', onAddHubFormSubmit);
 $('add-leg-form').addEventListener('submit', onAddLegFormSubmit);
 $('add-leg-form').addEventListener('change', event => updateControls(event.target.id));
