@@ -86,8 +86,8 @@ python -m pytest bessie-travel/tests/backend -v
 ---
 
 ## Links
-- **GitHub Repository:** `<GITHUB_REPO_URL_PLACEHOLDER>`
-- **YouTube Walkthrough:** `<YOUTUBE_VIDEO_URL_PLACEHOLDER>`
+- **GitHub Repository:** `https://github.com/LissaMyata/Bessie-Travel`
+- **YouTube Demonstration:** `https://youtu.be/3yZACfpDiqg`
 
 ---
 
